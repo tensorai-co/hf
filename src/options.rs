@@ -79,7 +79,7 @@ impl Options {
     {
         let name = name.try_into()?;
         let run = self.with_env();
-        let cache = run.folder()?;
+        let cache = run.place()?;
         let found = cache::find(cache, &name)?;
         if let Some(found) = &found
             && found.is_complete()
@@ -107,8 +107,13 @@ impl Options {
         Error: From<N::Error>,
     {
         let name = name.try_into()?;
-        let found = cache::find(self.with_env().folder()?, &name)?;
+        let found = cache::find(self.with_env().place()?, &name)?;
         Ok(found.filter(Found::is_complete).map(|found| found.folder))
+    }
+
+    /// The folder of the cache, which may not exist yet.
+    pub fn folder(&self) -> Result<PathBuf> {
+        self.with_env().place().map(Path::to_owned)
     }
 
     /// See [`config`](crate::config).
@@ -119,7 +124,7 @@ impl Options {
     {
         let name = name.try_into()?;
         let run = self.with_env();
-        let cache = run.folder()?;
+        let cache = run.place()?;
         let found = cache::find(cache, &name)?.filter(Found::has_config);
         let here = |found: Found| {
             Ok(Config {
@@ -155,7 +160,7 @@ impl Options {
         }
     }
 
-    fn folder(&self) -> Result<&Path> {
+    fn place(&self) -> Result<&Path> {
         self.cache.as_deref().ok_or(Error::NoHome)
     }
 

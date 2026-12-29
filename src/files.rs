@@ -1,0 +1,89 @@
+use std::{
+    collections::BTreeSet,
+    path::{Component, Path},
+};
+
+use serde_json::Value;
+
+pub(crate) const CONFIG: &str = "config.json";
+pub(crate) const INDEX: &str = "model.safetensors.index.json";
+pub(crate) const SINGLE: &str = "model.safetensors";
+
+/// Settings, tokenizers and chat templates. Files that can run code are left out,
+/// such as `.bin`, `.pt` and `.py`.
+pub(crate) const SMALL: &[&str] = &["*.json", "*.jinja", "*.model", "merges.txt"];
+/// Everything in a folder. Models have other formats and copies there.
+pub(crate) const FOLDERS: &str = "*/*";
+
+/// The weight files, from the contents of the index if there is one.
+///
+/// Many models have the same weights a second time under other names, so the end
+/// of a name is not enough to choose.
+pub(crate) fn weights(index: Option<&str>) -> Option<BTreeSet<String>> {
+    let Some(index) = index else {
+        return Some([SINGLE.to_owned()].into());
+    };
+    let index: Value = serde_json::from_str(index).ok()?;
+    let files = index.get("weight_map")?.as_object()?.values();
+    let files = files.map(|file| file.as_str().filter(|file| is_inside(file)));
+    let files: BTreeSet<_> = files
+        .map(|file| file.map(str::to_owned))
+        .collect::<Option<_>>()?;
+    (!files.is_empty()).then_some(files)
+}
+
+/// Whether it stays in the folder of the model, and is not a format that can run
+/// code.
+fn is_inside(file: &str) -> bool {
+    let normal = |part| matches!(part, Component::Normal(_));
+    file.ends_with(".safetensors")
+        && !file.contains(['\\', ':'])
+        && Path::new(file).components().all(normal)
+}
+
+/// Whether a file at the top level belongs to a tokenizer.
+pub(crate) fn is_tokenizer(file: &str) -> bool {
+    file == "tekken.json" || file == "tokenizer.json" || file.ends_with(".model")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_index() {
+        let names = |index: &str| weights(Some(index)).map(|names| names.into_iter().collect());
+        let index = |files: &[&str]| {
+            let map: serde_json::Map<_, _> = (0..)
+                .map(|i| format!("w{i}"))
+                .zip(files.iter().map(|file| Value::from(*file)))
+                .collect();
+            serde_json::json!({"metadata": {"total_size": 1}, "weight_map": map}).to_string()
+        };
+        let found: Option<Vec<_>> =
+            names(&index(&["b.safetensors", "a.safetensors", "b.safetensors"]));
+        assert_eq!(found.unwrap(), ["a.safetensors", "b.safetensors"]);
+        let bad = [
+            "/etc/a.safetensors",
+            "../a.safetensors",
+            "a/../../b.safetensors",
+            "C:\\a.safetensors",
+            "model.bin",
+        ];
+        for file in bad {
+            let found: Option<Vec<_>> = names(&index(&["a.safetensors", file]));
+            assert_eq!(found, None, "{file}");
+        }
+        for text in [
+            "",
+            "{}",
+            "[]",
+            r#"{"weight_map": {}}"#,
+            r#"{"weight_map": {"a": 1}}"#,
+        ] {
+            let found: Option<Vec<_>> = names(text);
+            assert_eq!(found, None, "{text}");
+        }
+        assert_eq!(weights(None).unwrap(), [SINGLE.to_owned()].into());
+    }
+}

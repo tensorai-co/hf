@@ -1,0 +1,234 @@
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use crate::{
+    Error, Name, Progress, Result,
+    cache::{self, Found},
+    client::{Client, Report},
+    files,
+    settings::Settings,
+};
+
+/// The small files of a model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Config {
+    /// The model with its exact version. [`fetch`](crate::fetch) with this name
+    /// gets the weights that belong to these files.
+    pub name: Name,
+    /// Where the files are
+    pub folder: PathBuf,
+}
+
+/// Settings for a download. They come before those from the environment.
+#[derive(Clone, Default)]
+#[must_use]
+pub struct Options {
+    cache: Option<PathBuf>,
+    token: Option<String>,
+    endpoint: Option<String>,
+    offline: Option<bool>,
+    report: Option<Report>,
+}
+
+/// Starts with the usual settings.
+pub fn options() -> Options {
+    Options::default()
+}
+
+impl Options {
+    /// The folder of the cache. The default is the one that all tools for Hugging
+    /// Face share.
+    pub fn cache(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.cache = Some(folder.into());
+        self
+    }
+
+    /// An access token, for models that need permission.
+    pub fn token(mut self, token: impl Into<String>) -> Self {
+        self.token = Some(token.into());
+        self
+    }
+
+    /// Another server that works like Hugging Face, such as a mirror.
+    pub fn endpoint(mut self, address: impl Into<String>) -> Self {
+        self.endpoint = Some(address.into());
+        self
+    }
+
+    /// Whether to leave the network alone, and use only the cache.
+    pub fn offline(mut self, offline: bool) -> Self {
+        self.offline = Some(offline);
+        self
+    }
+
+    /// Calls a function while something happens, from another thread.
+    pub fn progress(mut self, report: impl Fn(Progress) + Send + Sync + 'static) -> Self {
+        self.report = Some(Arc::new(report));
+        self
+    }
+
+    /// See [`fetch`](crate::fetch).
+    pub fn fetch<N>(&self, name: N) -> Result<PathBuf>
+    where
+        N: TryInto<Name>,
+        Error: From<N::Error>,
+    {
+        let name = name.try_into()?;
+        let run = self.with_env();
+        let cache = run.folder()?;
+        let found = cache::find(cache, &name)?;
+        if let Some(found) = &found
+            && found.is_complete()
+            && (run.is_offline() || (name.is_exact() && found.tokenizer))
+        {
+            return Ok(found.folder.clone());
+        }
+        if run.is_offline() {
+            return Err(offline(name, found));
+        }
+        let usable = found.as_ref().is_some_and(Found::is_complete);
+        match run.download(cache, &name, usable) {
+            Err(Error::Unreachable(_)) if usable => {
+                run.tell(Progress::Unreachable);
+                Ok(found.map(|found| found.folder).unwrap_or_default())
+            }
+            result => result,
+        }
+    }
+
+    /// See [`cached`](crate::cached).
+    pub fn cached<N>(&self, name: N) -> Result<Option<PathBuf>>
+    where
+        N: TryInto<Name>,
+        Error: From<N::Error>,
+    {
+        let name = name.try_into()?;
+        let found = cache::find(self.with_env().folder()?, &name)?;
+        Ok(found.filter(Found::is_complete).map(|found| found.folder))
+    }
+
+    /// See [`config`](crate::config).
+    pub fn config<N>(&self, name: N) -> Result<Config>
+    where
+        N: TryInto<Name>,
+        Error: From<N::Error>,
+    {
+        let name = name.try_into()?;
+        let run = self.with_env();
+        let cache = run.folder()?;
+        let found = cache::find(cache, &name)?.filter(Found::has_config);
+        let here = |found: Found| {
+            Ok(Config {
+                name: name.at(&found.version)?,
+                folder: found.folder,
+            })
+        };
+        match found {
+            Some(found) if name.is_exact() || run.is_offline() => here(found),
+            None if run.is_offline() => Err(offline(name, None)),
+            found => {
+                let client = run.client(cache, &name, found.is_some())?;
+                match (run.small(&client, &name), found) {
+                    (Err(Error::Unreachable(_)), Some(found)) => {
+                        run.tell(Progress::Unreachable);
+                        here(found)
+                    }
+                    (result, _) => result,
+                }
+            }
+        }
+    }
+
+    /// Adds the settings from the environment.
+    fn with_env(&self) -> Self {
+        let env = Settings::from_env();
+        Self {
+            cache: self.cache.clone().or(env.cache),
+            token: self.token.clone().or(env.token),
+            endpoint: self.endpoint.clone().or(env.endpoint),
+            offline: self.offline.or(Some(env.offline)),
+            report: self.report.clone(),
+        }
+    }
+
+    fn folder(&self) -> Result<&Path> {
+        self.cache.as_deref().ok_or(Error::NoHome)
+    }
+
+    fn is_offline(&self) -> bool {
+        self.offline.unwrap_or(false)
+    }
+
+    fn tell(&self, progress: Progress) {
+        if let Some(report) = &self.report {
+            report(progress);
+        }
+    }
+
+    fn client(&self, cache: &Path, name: &Name, can_fail: bool) -> Result<Client> {
+        let (token, endpoint) = (self.token.clone(), self.endpoint.clone());
+        let report = self.report.clone();
+        Client::new(name, cache, token, endpoint, report, can_fail)
+    }
+
+    /// Gets the small files. This decides on the version.
+    fn small(&self, client: &Client, name: &Name) -> Result<Config> {
+        let folder = client.small()?;
+        let version = folder.file_name().and_then(|name| name.to_str());
+        let config = Config {
+            name: name.at(version.unwrap_or_default())?,
+            folder,
+        };
+        if config.folder.join(files::CONFIG).exists() {
+            return Ok(config);
+        }
+        Err(Error::Files {
+            name: config.name,
+            missing: vec![files::CONFIG.into()],
+        })
+    }
+
+    fn download(&self, cache: &Path, name: &Name, can_fail: bool) -> Result<PathBuf> {
+        let client = self.client(cache, name, can_fail)?;
+        let config = self.small(&client, name)?;
+        let missing = || match cache::find(cache, &config.name)? {
+            Some(found) => Ok::<_, Error>(found.missing),
+            None => Ok(vec![files::CONFIG.into()]),
+        };
+        let wanted = missing()?;
+        if wanted.is_empty() {
+            return Ok(config.folder);
+        }
+        client.large(config.name.version().unwrap_or_default(), &wanted)?;
+        let missing = missing()?;
+        if !missing.is_empty() {
+            let name = config.name;
+            return Err(Error::Files { name, missing });
+        }
+        Ok(config.folder)
+    }
+}
+
+fn offline(name: Name, found: Option<Found>) -> Error {
+    let missing = match found {
+        Some(found) => found.missing,
+        None => vec![files::CONFIG.into()],
+    };
+    Error::Offline { name, missing }
+}
+
+/// Without the token.
+impl fmt::Debug for Options {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Options")
+            .field("cache", &self.cache)
+            .field("token", &self.token.as_ref().map(|_| "(hidden)"))
+            .field("endpoint", &self.endpoint)
+            .field("offline", &self.offline)
+            .finish_non_exhaustive()
+    }
+}

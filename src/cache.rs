@@ -1,0 +1,91 @@
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use crate::{Error, Name, Result, files};
+
+/// A version of a model in the cache, which may be incomplete.
+pub(crate) struct Found {
+    pub folder: PathBuf,
+    /// The commit
+    pub version: String,
+    /// What a model cannot do without
+    pub missing: Vec<String>,
+    /// Whether there is a file for a tokenizer
+    pub tokenizer: bool,
+}
+
+impl Found {
+    pub fn is_complete(&self) -> bool {
+        self.missing.is_empty()
+    }
+
+    pub fn has_config(&self) -> bool {
+        self.folder.join(files::CONFIG).exists()
+    }
+}
+
+/// Looks for a model. Branches and tags are what they were when they were last
+/// downloaded.
+///
+/// The files in `snapshots` are links to the contents in `blobs`, which appear
+/// only when they are whole. A link to nothing does not count as a file.
+pub(crate) fn find(cache: &Path, name: &Name) -> Result<Option<Found>> {
+    let model = cache.join(format!("models--{}--{}", name.publisher(), name.model()));
+    let version = name.version().unwrap_or("main");
+    let version = if name.is_exact() {
+        version.to_owned()
+    } else {
+        let Some(commit) = read(&model.join("refs").join(version))? else {
+            return Ok(None);
+        };
+        let commit = name.at(commit.trim())?;
+        if !commit.is_exact() {
+            return Ok(None);
+        }
+        commit.version().unwrap_or_default().to_owned()
+    };
+    let folder = model.join("snapshots").join(&version);
+    if !folder.is_dir() {
+        return Ok(None);
+    }
+
+    // A single file comes first, as in Transformers.
+    let index = if folder.join(files::SINGLE).exists() {
+        None
+    } else {
+        read(&folder.join(files::INDEX))?
+    };
+    let mut wanted = vec![files::CONFIG.to_owned()];
+    match files::weights(index.as_deref()) {
+        Some(weights) => wanted.extend(weights),
+        None => wanted.push(format!("a valid {}", files::INDEX)),
+    }
+    wanted.retain(|file| !folder.join(file).exists());
+
+    let entries = fs::read_dir(&folder).map_err(|source| Error::Io {
+        path: folder.clone(),
+        source,
+    })?;
+    let mut names = entries.flatten().map(|entry| entry.file_name());
+    let tokenizer = names.any(|file| file.to_str().is_some_and(files::is_tokenizer));
+    Ok(Some(Found {
+        folder,
+        version,
+        missing: wanted,
+        tokenizer,
+    }))
+}
+
+/// The contents of a file, if it exists.
+pub(crate) fn read(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(Error::Io {
+            path: path.to_owned(),
+            source,
+        }),
+    }
+}

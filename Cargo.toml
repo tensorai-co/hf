@@ -1,0 +1,26 @@
+[package]
+name = "tensorai-hf"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+description = "Find and download models from Hugging Face"
+repository = "https://github.com/tensorai-co/hf"
+keywords = ["huggingface", "models", "download", "cache", "llm"]
+categories = ["caching", "network-programming", "science"]
+exclude = ["/.github"]
+
+[lib]
+name = "hf"
+
+[dependencies]
+hf-hub = { version = "1.0", features = ["blocking"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"

@@ -43,6 +43,7 @@ In code, the library is called `hf`. It needs Rust 1.95 or later.
 | `fetch(name)` | The folder of a model, after downloading what is missing |
 | `cached(name)` | The folder if the model is completely there. Never uses the network |
 | `config(name)` | Only the small files, to see what a model is before downloading it |
+| `options().file(name, "x.gguf")` | One GGUF file with all of its parts |
 | `options()` | All of these with other settings |
 
 ```rust,no_run
@@ -88,6 +89,8 @@ cannot be reached, it uses the copy in the cache.
   `merges.txt`, without those in subfolders
 - The weights: `model.safetensors`, or all files that `model.safetensors.index.json`
   names
+
+- A GGUF file, if you name one with `file`
 
 Formats that can run code when they are opened, such as `.bin`, `.pt` and `.py`, are
 never downloaded. A model without safetensors gives an error.

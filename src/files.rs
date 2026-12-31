@@ -32,13 +32,38 @@ pub(crate) fn weights(index: Option<&str>) -> Option<BTreeSet<String>> {
     (!files.is_empty()).then_some(files)
 }
 
+/// A GGUF file with all of its parts, which are named such as `a-00001-of-00003.gguf`.
+/// `None` if it is another kind of file.
+pub(crate) fn gguf(file: &str) -> Option<Vec<String>> {
+    let start = file.strip_suffix(".gguf")?;
+    if !is_inside_folder(file) {
+        return None;
+    }
+    let number = |text: &str| {
+        let is_number = text.len() == 5 && text.bytes().all(|byte| byte.is_ascii_digit());
+        is_number.then(|| text.parse::<usize>().ok()).flatten()
+    };
+    let parts = start.rsplit_once("-of-").and_then(|(start, count)| {
+        let (start, index) = start.rsplit_once('-')?;
+        let (index, count) = (number(index)?, number(count)?);
+        (1..=count).contains(&index).then_some((start, count))
+    });
+    let Some((start, count)) = parts else {
+        return Some(vec![file.to_owned()]);
+    };
+    let name = |index| format!("{start}-{index:05}-of-{count:05}.gguf");
+    Some((1..=count).map(name).collect())
+}
+
 /// Whether it stays in the folder of the model, and is not a format that can run
 /// code.
 fn is_inside(file: &str) -> bool {
+    file.ends_with(".safetensors") && is_inside_folder(file)
+}
+
+fn is_inside_folder(file: &str) -> bool {
     let normal = |part| matches!(part, Component::Normal(_));
-    file.ends_with(".safetensors")
-        && !file.contains(['\\', ':'])
-        && Path::new(file).components().all(normal)
+    !file.is_empty() && !file.contains(['\\', ':']) && Path::new(file).components().all(normal)
 }
 
 /// Whether a file at the top level belongs to a tokenizer.
@@ -49,6 +74,26 @@ pub(crate) fn is_tokenizer(file: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_all_parts_of_a_file() {
+        let parts = ["q4/a-00001-of-00002.gguf", "q4/a-00002-of-00002.gguf"];
+        assert_eq!(gguf(parts[0]).unwrap(), parts);
+        assert_eq!(gguf(parts[1]).unwrap(), parts);
+        for file in ["a.gguf", "a-1-of-2.gguf", "a-00003-of-00002.gguf"] {
+            assert_eq!(gguf(file).unwrap(), [file]);
+        }
+        for file in [
+            "a.bin",
+            "../a.gguf",
+            "/a.gguf",
+            "a/../b.gguf",
+            "C:\\a.gguf",
+            "",
+        ] {
+            assert_eq!(gguf(file), None, "{file}");
+        }
+    }
 
     #[test]
     fn reads_the_index() {

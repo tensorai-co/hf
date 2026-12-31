@@ -379,3 +379,40 @@ fn works_inside_of_async_code() {
     let task = runtime.spawn_blocking(move || options.fetch("maker/model"));
     runtime.block_on(task).unwrap().unwrap();
 }
+
+#[test]
+fn gets_single_files_with_all_parts() {
+    let files = [
+        ("config.json", "{}"),
+        ("whole.gguf", "whole"),
+        ("q4/a-00001-of-00002.gguf", "one"),
+        ("q4/a-00002-of-00002.gguf", "two"),
+    ];
+    let (server, cache) = start(&files);
+    let options = options(&server, &cache);
+    let (name, first) = (exact(OLD), "q4/a-00001-of-00002.gguf");
+    assert_eq!(options.cached_file(&name, first).unwrap(), None);
+    let path = options.file(&name, first).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "one");
+    let second = path.with_file_name("a-00002-of-00002.gguf");
+    assert_eq!(fs::read_to_string(second).unwrap(), "two");
+    assert!(path.ends_with(format!("snapshots/{OLD}/{first}")));
+    server.requests();
+    // Now it needs no network.
+    assert_eq!(options.file(&name, first).unwrap(), path);
+    assert_eq!(options.cached_file(&name, first).unwrap(), Some(path));
+    assert_eq!(server.requests(), [""; 0]);
+
+    let whole = options.file("maker/model", "whole.gguf").unwrap();
+    assert_eq!(fs::read_to_string(whole).unwrap(), "whole");
+    let missing = options.file(&name, "nothing.gguf");
+    assert!(matches!(missing, Err(Error::Files { .. })));
+    assert!(matches!(
+        options.file(&name, "../a.gguf"),
+        Err(Error::Name(_))
+    ));
+    let offline = options.clone().offline(true);
+    let missing = offline.file(&name, "nothing.gguf");
+    assert!(matches!(missing, Err(Error::Offline { .. })));
+    assert!(offline.file("maker/model", "whole.gguf").is_ok());
+}

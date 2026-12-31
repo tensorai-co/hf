@@ -32,24 +32,9 @@ impl Found {
 /// The files in `snapshots` are links to the contents in `blobs`, which appear
 /// only when they are whole. A link to nothing does not count as a file.
 pub(crate) fn find(cache: &Path, name: &Name) -> Result<Option<Found>> {
-    let model = cache.join(format!("models--{}--{}", name.publisher(), name.model()));
-    let version = name.version().unwrap_or("main");
-    let version = if name.is_exact() {
-        version.to_owned()
-    } else {
-        let Some(commit) = read(&model.join("refs").join(version))? else {
-            return Ok(None);
-        };
-        let commit = name.at(commit.trim())?;
-        if !commit.is_exact() {
-            return Ok(None);
-        }
-        commit.version().unwrap_or_default().to_owned()
-    };
-    let folder = model.join("snapshots").join(&version);
-    if !folder.is_dir() {
+    let Some((folder, version)) = folder(cache, name)? else {
         return Ok(None);
-    }
+    };
 
     // A single file comes first, as in Transformers.
     let index = if folder.join(files::SINGLE).exists() {
@@ -76,6 +61,39 @@ pub(crate) fn find(cache: &Path, name: &Name) -> Result<Option<Found>> {
         missing: wanted,
         tokenizer,
     }))
+}
+
+/// The folder of a version, and its commit.
+fn folder(cache: &Path, name: &Name) -> Result<Option<(PathBuf, String)>> {
+    let model = cache.join(format!("models--{}--{}", name.publisher(), name.model()));
+    let version = name.version().unwrap_or("main");
+    let version = if name.is_exact() {
+        version.to_owned()
+    } else {
+        let Some(commit) = read(&model.join("refs").join(version))? else {
+            return Ok(None);
+        };
+        let commit = name.at(commit.trim())?;
+        if !commit.is_exact() {
+            return Ok(None);
+        }
+        commit.version().unwrap_or_default().to_owned()
+    };
+    let folder = model.join("snapshots").join(&version);
+    if !folder.is_dir() {
+        return Ok(None);
+    }
+    Ok(Some((folder, version)))
+}
+
+/// Which of these files are not there, and the place of the first one.
+pub(crate) fn files(cache: &Path, name: &Name, files: &[String]) -> Result<(PathBuf, Vec<String>)> {
+    let Some((folder, _)) = folder(cache, name)? else {
+        return Ok((PathBuf::new(), files.to_vec()));
+    };
+    let missing = files.iter().filter(|file| !folder.join(file).exists());
+    let missing = missing.cloned().collect();
+    Ok((folder.join(&files[0]), missing))
 }
 
 /// The contents of a file, if it exists.

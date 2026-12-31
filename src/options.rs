@@ -111,6 +111,55 @@ impl Options {
         Ok(found.filter(Found::is_complete).map(|found| found.folder))
     }
 
+    /// The path of one GGUF file, after downloading it if needed. If the weights are in
+    /// several files, such as `model-00001-of-00003.gguf`, this gets all of them.
+    ///
+    /// Everything else, such as the tokenizer, comes from [`config`](Self::config).
+    pub fn file<N>(&self, name: N, file: &str) -> Result<PathBuf>
+    where
+        N: TryInto<Name>,
+        Error: From<N::Error>,
+    {
+        let (name, files) = (name.try_into()?, gguf(file)?);
+        let run = self.with_env();
+        let cache = run.place()?;
+        let place = || {
+            let (first, missing) = cache::files(cache, &name, &files)?;
+            Ok::<_, Error>((first.with_file_name(base(file)), missing))
+        };
+        let (path, missing) = place()?;
+        let is_here = missing.is_empty();
+        if is_here && (name.is_exact() || run.is_offline()) {
+            return Ok(path);
+        }
+        if run.is_offline() {
+            return Err(Error::Offline { name, missing });
+        }
+        // Files of a branch can be there and old.
+        let wanted = if name.is_exact() { &missing } else { &files };
+        let client = run.client(cache, &name, is_here)?;
+        match client.large(name.version().unwrap_or("main"), wanted) {
+            Err(Error::Unreachable(_)) if is_here => run.tell(Progress::Unreachable),
+            result => result?,
+        }
+        match place()? {
+            (path, missing) if missing.is_empty() => Ok(path),
+            (_, missing) => Err(Error::Files { name, missing }),
+        }
+    }
+
+    /// The path of a GGUF file if it is in the cache with all of its parts. This never
+    /// uses the network.
+    pub fn cached_file<N>(&self, name: N, file: &str) -> Result<Option<PathBuf>>
+    where
+        N: TryInto<Name>,
+        Error: From<N::Error>,
+    {
+        let (name, files) = (name.try_into()?, gguf(file)?);
+        let (path, missing) = cache::files(self.with_env().place()?, &name, &files)?;
+        Ok(missing.is_empty().then(|| path.with_file_name(base(file))))
+    }
+
     /// The folder of the cache, which may not exist yet.
     pub fn folder(&self) -> Result<PathBuf> {
         self.with_env().place().map(Path::to_owned)
@@ -216,6 +265,16 @@ impl Options {
         }
         Ok(config.folder)
     }
+}
+
+fn gguf(file: &str) -> Result<Vec<String>> {
+    let wrong = || Error::Name(format!("`{file}` is not the name of a GGUF file"));
+    files::gguf(file).ok_or_else(wrong)
+}
+
+/// The name without the folder
+fn base(file: &str) -> &str {
+    file.rsplit('/').next().unwrap_or(file)
 }
 
 fn offline(name: Name, found: Option<Found>) -> Error {

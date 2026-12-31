@@ -269,6 +269,20 @@ fn a_single_file_needs_no_index() {
 }
 
 #[test]
+fn a_tokenizer_can_have_one_line_for_each_token() {
+    let files = [
+        ("config.json", "{}"),
+        ("model.safetensors", "all"),
+        ("tokenizer.jsonl", "[]"),
+        ("examples.jsonl", "[]"),
+    ];
+    let (server, cache) = start(&files);
+    let folder = options(&server, &cache).fetch("maker/model").unwrap();
+    let wanted = ["config.json", "model.safetensors", "tokenizer.jsonl"];
+    assert_eq!(listing(&folder), wanted.map(String::from).into());
+}
+
+#[test]
 fn a_single_file_comes_before_an_index() {
     let (server, cache) = start(FILES);
     let options = options(&server, &cache);

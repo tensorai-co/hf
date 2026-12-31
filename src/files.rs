@@ -11,7 +11,13 @@ pub(crate) const SINGLE: &str = "model.safetensors";
 
 /// Settings, tokenizers and chat templates. Files that can run code are left out,
 /// such as `.bin`, `.pt` and `.py`.
-pub(crate) const SMALL: &[&str] = &["*.json", "*.jinja", "*.model", "merges.txt"];
+pub(crate) const SMALL: &[&str] = &[
+    "*.json",
+    "*.jinja",
+    "*.model",
+    "merges.txt",
+    "tokenizer.jsonl",
+];
 /// Everything in a folder. Models have other formats and copies there.
 pub(crate) const FOLDERS: &str = "*/*";
 
@@ -68,7 +74,7 @@ fn is_inside_folder(file: &str) -> bool {
 
 /// Whether a file at the top level belongs to a tokenizer.
 pub(crate) fn is_tokenizer(file: &str) -> bool {
-    file == "tekken.json" || file == "tokenizer.json" || file.ends_with(".model")
+    matches!(file, "tekken.json" | "tokenizer.json" | "tokenizer.jsonl") || file.ends_with(".model")
 }
 
 #[cfg(test)]

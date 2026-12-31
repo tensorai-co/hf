@@ -86,8 +86,8 @@ cannot be reached, it uses the copy in the cache.
 
 ## Files
 
-- Settings, tokenizers and chat templates: `*.json`, `*.jinja`, `*.model` and
-  `merges.txt`, without those in subfolders
+- Settings, tokenizers and chat templates: `*.json`, `*.jinja`, `*.model`,
+  `merges.txt` and `tokenizer.jsonl`, without those in subfolders
 - The weights: `model.safetensors`, or all files that `model.safetensors.index.json`
   names
 

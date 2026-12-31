@@ -416,3 +416,28 @@ fn gets_single_files_with_all_parts() {
     assert!(matches!(missing, Err(Error::Offline { .. })));
     assert!(offline.file("maker/model", "whole.gguf").is_ok());
 }
+
+#[test]
+fn several_files_have_one_progress() {
+    let files = [("a.gguf", "one"), ("b.gguf", "three")];
+    let (server, cache) = start(&files);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    let options = options(&server, &cache);
+    let options = options.progress(move |progress| sink.lock().unwrap().push(progress));
+    let paths = options.files(&*exact(OLD), &["b.gguf", "a.gguf"]).unwrap();
+    let texts = paths.iter().map(|path| fs::read_to_string(path).unwrap());
+    assert_eq!(texts.collect::<Vec<_>>(), ["three", "one"]);
+    let seen = seen.lock().unwrap();
+    assert!(!seen.is_empty());
+    let mut last = 0;
+    for progress in seen.iter() {
+        let &Progress::Bytes { done, total } = progress else {
+            panic!("{progress}")
+        };
+        assert!(total == 8 && done >= last, "{done} of {total}");
+        last = done;
+    }
+    assert_eq!(last, 8);
+    assert!(options.files(&*exact(OLD), &[]).unwrap().is_empty());
+}

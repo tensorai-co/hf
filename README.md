@@ -44,6 +44,7 @@ In code, the library is called `hf`. It needs Rust 1.95 or later.
 | `cached(name)` | The folder if the model is completely there. Never uses the network |
 | `config(name)` | Only the small files, to see what a model is before downloading it |
 | `options().file(name, "x.gguf")` | One GGUF file with all of its parts |
+| `options().files(name, &["x.gguf", "y.gguf"])` | Several of them at once |
 | `options()` | All of these with other settings |
 
 ```rust,no_run

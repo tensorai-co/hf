@@ -120,30 +120,44 @@ impl Options {
         N: TryInto<Name>,
         Error: From<N::Error>,
     {
-        let (name, files) = (name.try_into()?, gguf(file)?);
+        let mut paths = self.files(name, &[file])?;
+        Ok(paths.swap_remove(0))
+    }
+
+    /// The same for several GGUF files that belong together. The [progress](Self::progress) is
+    /// that of all of them.
+    pub fn files<N>(&self, name: N, files: &[&str]) -> Result<Vec<PathBuf>>
+    where
+        N: TryInto<Name>,
+        Error: From<N::Error>,
+    {
+        let name = name.try_into()?;
+        let parts: Result<Vec<_>> = files.iter().map(|file| gguf(file)).collect();
+        let parts = parts?.concat();
         let run = self.with_env();
         let cache = run.place()?;
         let place = || {
-            let (first, missing) = cache::files(cache, &name, &files)?;
-            Ok::<_, Error>((first.with_file_name(base(file)), missing))
+            let (folder, missing) = cache::files(cache, &name, &parts)?;
+            let paths: Vec<_> = files.iter().map(|file| folder.join(file)).collect();
+            Ok::<_, Error>((paths, missing))
         };
-        let (path, missing) = place()?;
+        let (paths, missing) = place()?;
         let is_here = missing.is_empty();
         if is_here && (name.is_exact() || run.is_offline()) {
-            return Ok(path);
+            return Ok(paths);
         }
         if run.is_offline() {
             return Err(Error::Offline { name, missing });
         }
         // Files of a branch can be there and old.
-        let wanted = if name.is_exact() { &missing } else { &files };
+        let wanted = if name.is_exact() { &missing } else { &parts };
         let client = run.client(cache, &name, is_here)?;
         match client.large(name.version().unwrap_or("main"), wanted) {
             Err(Error::Unreachable(_)) if is_here => run.tell(Progress::Unreachable),
             result => result?,
         }
         match place()? {
-            (path, missing) if missing.is_empty() => Ok(path),
+            (paths, missing) if missing.is_empty() => Ok(paths),
             (_, missing) => Err(Error::Files { name, missing }),
         }
     }
@@ -156,8 +170,8 @@ impl Options {
         Error: From<N::Error>,
     {
         let (name, files) = (name.try_into()?, gguf(file)?);
-        let (path, missing) = cache::files(self.with_env().place()?, &name, &files)?;
-        Ok(missing.is_empty().then(|| path.with_file_name(base(file))))
+        let (folder, missing) = cache::files(self.with_env().place()?, &name, &files)?;
+        Ok(missing.is_empty().then(|| folder.join(file)))
     }
 
     /// The folder of the cache, which may not exist yet.
@@ -270,11 +284,6 @@ impl Options {
 fn gguf(file: &str) -> Result<Vec<String>> {
     let wrong = || Error::Name(format!("`{file}` is not the name of a GGUF file"));
     files::gguf(file).ok_or_else(wrong)
-}
-
-/// The name without the folder
-fn base(file: &str) -> &str {
-    file.rsplit('/').next().unwrap_or(file)
 }
 
 fn offline(name: Name, found: Option<Found>) -> Error {

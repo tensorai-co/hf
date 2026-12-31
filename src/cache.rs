@@ -86,14 +86,14 @@ fn folder(cache: &Path, name: &Name) -> Result<Option<(PathBuf, String)>> {
     Ok(Some((folder, version)))
 }
 
-/// Which of these files are not there, and the place of the first one.
+/// The folder of the files, and which of them are not there.
 pub(crate) fn files(cache: &Path, name: &Name, files: &[String]) -> Result<(PathBuf, Vec<String>)> {
     let Some((folder, _)) = folder(cache, name)? else {
         return Ok((PathBuf::new(), files.to_vec()));
     };
     let missing = files.iter().filter(|file| !folder.join(file).exists());
     let missing = missing.cloned().collect();
-    Ok((folder.join(&files[0]), missing))
+    Ok((folder, missing))
 }
 
 /// The contents of a file, if it exists.

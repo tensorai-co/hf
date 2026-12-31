@@ -7,6 +7,8 @@ mod files;
 mod name;
 mod options;
 mod progress;
+mod remove;
+mod runner;
 mod settings;
 
 use std::path::PathBuf;
@@ -15,6 +17,7 @@ pub use error::{Error, Result};
 pub use name::Name;
 pub use options::{Config, Options, options};
 pub use progress::Progress;
+pub use remove::Part;
 
 /// The folder of a model, after downloading what is missing.
 ///

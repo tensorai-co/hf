@@ -9,6 +9,8 @@ use crate::{
     cache::{self, Found},
     client::{Client, Report},
     files,
+    remove::{self, Part},
+    runner::Check,
     settings::Settings,
 };
 
@@ -32,6 +34,7 @@ pub struct Options {
     endpoint: Option<String>,
     offline: Option<bool>,
     report: Option<Report>,
+    stop: Option<Check>,
 }
 
 /// Starts with the usual settings.
@@ -68,6 +71,15 @@ impl Options {
     /// Calls a function while something happens, from another thread.
     pub fn progress(mut self, report: impl Fn(Progress) + Send + Sync + 'static) -> Self {
         self.report = Some(Arc::new(report));
+        self
+    }
+
+    /// Asks this function during a download whether to stop, about ten times in a second.
+    /// If it says yes, the result is [`Error::Stopped`].
+    ///
+    /// What is finished stays in the cache. [`remove`](Self::remove) deletes it.
+    pub fn stop_when(mut self, stop: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.stop = Some(Arc::new(stop));
         self
     }
 
@@ -174,6 +186,29 @@ impl Options {
         Ok(missing.is_empty().then(|| folder.join(file)))
     }
 
+    /// Deletes a model from the cache, or a part of it, and returns how many bytes that gives
+    /// back. If nothing is there, these are 0.
+    ///
+    /// The files of other versions stay, and so does what another program downloads now.
+    /// The version has to be exact, or a branch that was downloaded.
+    pub fn remove<N>(&self, name: N, part: Part<'_>) -> Result<u64>
+    where
+        N: TryInto<Name>,
+        Error: From<N::Error>,
+    {
+        remove::remove(self.with_env().place()?, &name.try_into()?, part)
+    }
+
+    /// How many bytes of a model, or of a part of it, are in the cache. Files that are not
+    /// complete don't count.
+    pub fn size<N>(&self, name: N, part: Part<'_>) -> Result<u64>
+    where
+        N: TryInto<Name>,
+        Error: From<N::Error>,
+    {
+        remove::size(self.with_env().place()?, &name.try_into()?, part)
+    }
+
     /// The folder of the cache, which may not exist yet.
     pub fn folder(&self) -> Result<PathBuf> {
         self.with_env().place().map(Path::to_owned)
@@ -220,6 +255,7 @@ impl Options {
             endpoint: self.endpoint.clone().or(env.endpoint),
             offline: self.offline.or(Some(env.offline)),
             report: self.report.clone(),
+            stop: self.stop.clone(),
         }
     }
 
@@ -240,7 +276,8 @@ impl Options {
     fn client(&self, cache: &Path, name: &Name, can_fail: bool) -> Result<Client> {
         let (token, endpoint) = (self.token.clone(), self.endpoint.clone());
         let report = self.report.clone();
-        Client::new(name, cache, token, endpoint, report, can_fail)
+        let stop = self.stop.clone();
+        Client::new(name, cache, token, endpoint, report, stop, can_fail)
     }
 
     /// Gets the small files. This decides on the version.
@@ -281,7 +318,7 @@ impl Options {
     }
 }
 
-fn gguf(file: &str) -> Result<Vec<String>> {
+pub(crate) fn gguf(file: &str) -> Result<Vec<String>> {
     let wrong = || Error::Name(format!("`{file}` is not the name of a GGUF file"));
     files::gguf(file).ok_or_else(wrong)
 }

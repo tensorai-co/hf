@@ -2,23 +2,26 @@
 
 use std::{
     collections::HashMap,
-    fs::File,
+    fs::{File, TryLockError},
     path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    thread,
     time::Duration,
 };
 
+use futures_util::TryStreamExt;
 use hf_hub::{
-    HFClientBuilder, HFError, HFRepositorySync, HFResult,
+    HFClientBuilder, HFError, HFResult,
     progress::{DownloadEvent, ProgressEvent, ProgressHandler},
-    repository::{RepoTreeEntry, RepoTypeModel},
+    repository::{HFRepository, RepoTreeEntry, RepoTypeModel},
 };
 
-use crate::{Error, Name, Progress, Result, files};
+use crate::{
+    Error, Name, Progress, Result, files,
+    runner::{Check, Runner},
+};
 
 pub(crate) type Report = Arc<dyn Fn(Progress) + Send + Sync>;
 
@@ -26,9 +29,12 @@ pub(crate) type Report = Arc<dyn Fn(Progress) + Send + Sync>;
 const PAUSES: usize = 3;
 /// If Hugging Face does not say how long
 const PAUSE: Duration = Duration::from_secs(60);
+/// How often to look whether another program is done
+const LOOK: Duration = Duration::from_millis(200);
 
 pub(crate) struct Client {
-    model: HFRepositorySync<RepoTypeModel>,
+    model: HFRepository<RepoTypeModel>,
+    runner: Runner,
     name: Name,
     report: Option<Report>,
     pauses: usize,
@@ -42,6 +48,7 @@ impl Client {
         token: Option<String>,
         endpoint: Option<String>,
         report: Option<Report>,
+        stop: Option<Check>,
         can_fail: bool,
     ) -> Result<Self> {
         let mut client = HFClientBuilder::new()
@@ -53,9 +60,10 @@ impl Client {
         if let Some(endpoint) = endpoint {
             client = client.endpoint(endpoint);
         }
-        let client = client.build_sync().map_err(|error| fail(name, error))?;
+        let client = client.build().map_err(|error| fail(name, error))?;
         Ok(Self {
             model: client.model(name.publisher(), name.model()),
+            runner: Runner::new(stop)?,
             name: name.clone(),
             report,
             pauses: if can_fail { 0 } else { PAUSES },
@@ -104,9 +112,12 @@ impl Client {
             });
             self.patiently(|| {
                 let download = self.model.download_file().filename(file).revision(version);
-                match counter.clone() {
-                    Some(counter) => download.progress(counter).send(),
-                    None => download.send(),
+                let counter = counter.clone();
+                async move {
+                    match counter {
+                        Some(counter) => download.progress(counter).send().await,
+                        None => download.send().await,
+                    }
                 }
             })?;
             before += size;
@@ -116,9 +127,9 @@ impl Client {
 
     /// All files of a commit.
     fn sizes(&self, version: &str) -> Result<HashMap<String, u64>> {
-        let entries = self.patiently(|| {
+        let entries: Vec<_> = self.patiently(|| async {
             let list = self.model.list_tree().revision(version);
-            list.recursive(true).send()
+            list.recursive(true).send()?.try_collect().await
         })?;
         let files = entries.into_iter().filter_map(|entry| match entry {
             RepoTreeEntry::File { path, size, .. } => Some((path, size)),
@@ -128,7 +139,10 @@ impl Client {
     }
 
     /// Waits for other programs and for Hugging Face when needed.
-    fn patiently<T>(&self, mut run: impl FnMut() -> HFResult<T>) -> Result<T> {
+    fn patiently<T: Send, F>(&self, mut start: impl FnMut() -> F) -> Result<T>
+    where
+        F: Future<Output = HFResult<T>> + Send,
+    {
         let report = |progress| {
             if let Some(report) = &self.report {
                 report(progress);
@@ -136,23 +150,38 @@ impl Client {
         };
         let mut pauses = 0;
         loop {
-            let error = match run() {
+            let error = match self.runner.run(start())? {
                 Ok(result) => return Ok(result),
                 Err(error) => error,
             };
             if let HFError::CacheLockTimeout { path } = error {
                 report(Progress::Locked);
                 // Returns when the other program is done, or is not there anymore.
-                let wait = File::open(&path).and_then(|file| file.lock_shared());
-                wait.map_err(|source| Error::Io { path, source })?;
+                self.wait_for(&path)?;
             } else if let Some(pause) = pause(&error)
                 && pauses < self.pauses
             {
                 report(Progress::Limited(pause));
-                thread::sleep(pause);
+                self.runner.sleep(pause)?;
                 pauses += 1;
             } else {
                 return Err(fail(&self.name, error));
+            }
+        }
+    }
+
+    /// Waits until nobody has locked this file.
+    fn wait_for(&self, path: &Path) -> Result<()> {
+        let fail = |source| Error::Io {
+            path: path.to_owned(),
+            source,
+        };
+        let file = File::open(path).map_err(fail)?;
+        loop {
+            match file.try_lock_shared() {
+                Ok(()) => return Ok(()),
+                Err(TryLockError::WouldBlock) => self.runner.sleep(LOOK)?,
+                Err(TryLockError::Error(source)) => return Err(fail(source)),
             }
         }
     }

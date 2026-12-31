@@ -2157,6 +2157,7 @@ dependencies = [
 name = "tensorai-hf"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "hf-hub",
  "serde_json",
  "tempfile",

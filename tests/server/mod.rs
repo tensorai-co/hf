@@ -6,6 +6,7 @@ use std::{
     net::{TcpListener, TcpStream},
     sync::{Arc, Mutex},
     thread,
+    time::Duration,
 };
 
 pub const OLD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -25,6 +26,8 @@ pub struct State {
     pub only_files: bool,
     /// A file that always fails
     pub broken: Option<String>,
+    /// A file that never comes to its end
+    pub endless: Option<String>,
 }
 
 #[derive(Clone)]
@@ -96,6 +99,10 @@ fn answer(mut stream: &TcpStream, state: &Mutex<State>) -> Option<()> {
         .broken
         .as_ref()
         .is_some_and(|file| path.ends_with(file));
+    let is_endless = state
+        .endless
+        .as_ref()
+        .is_some_and(|file| path.ends_with(file));
     let (status, headers, body) = match &mut state.failure {
         _ if broken => (418, String::new(), String::new()),
         Some((status, headers, times)) if *times > 0 && may_fail => {
@@ -111,7 +118,10 @@ fn answer(mut stream: &TcpStream, state: &Mutex<State>) -> Option<()> {
     let length = body.len();
     let head = format!("HTTP/1.1 {status} -\r\n{headers}content-length: {length}\r\n\r\n");
     stream.write_all(head.as_bytes()).ok()?;
-    if method != "HEAD" {
+    if method != "HEAD" && is_endless {
+        stream.write_all(&body.as_bytes()[..length / 2]).ok()?;
+        thread::sleep(Duration::from_secs(60));
+    } else if method != "HEAD" {
         stream.write_all(body.as_bytes()).ok()?;
     }
     Some(())

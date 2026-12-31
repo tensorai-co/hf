@@ -41,6 +41,8 @@ pub enum Error {
     },
     /// Hugging Face cannot be reached, or does not take more requests now.
     Unreachable(Box<dyn std::error::Error + Send + Sync>),
+    /// [`stop_when`](crate::Options::stop_when) ended the download.
+    Stopped,
     /// Something else went wrong during the download.
     Unexpected(Box<dyn std::error::Error + Send + Sync>),
 }
@@ -74,6 +76,7 @@ impl fmt::Display for Error {
             }
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
             Self::Unreachable(source) => write!(f, "Hugging Face cannot be reached: {source}"),
+            Self::Stopped => f.write_str("the download was stopped"),
             Self::Unexpected(source) => write!(f, "the download failed: {source}"),
         }
     }

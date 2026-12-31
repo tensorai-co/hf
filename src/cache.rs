@@ -63,9 +63,14 @@ pub(crate) fn find(cache: &Path, name: &Name) -> Result<Option<Found>> {
     }))
 }
 
+/// The folder of a model with all of its versions.
+pub(crate) fn model(cache: &Path, name: &Name) -> PathBuf {
+    cache.join(format!("models--{}--{}", name.publisher(), name.model()))
+}
+
 /// The folder of a version, and its commit.
-fn folder(cache: &Path, name: &Name) -> Result<Option<(PathBuf, String)>> {
-    let model = cache.join(format!("models--{}--{}", name.publisher(), name.model()));
+pub(crate) fn folder(cache: &Path, name: &Name) -> Result<Option<(PathBuf, String)>> {
+    let model = model(cache, name);
     let version = name.version().unwrap_or("main");
     let version = if name.is_exact() {
         version.to_owned()

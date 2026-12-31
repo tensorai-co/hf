@@ -6,11 +6,14 @@ use std::{
     collections::BTreeSet,
     fs::{self, File},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
-use hf::{Error, Options, Progress};
+use hf::{Error, Options, Part, Progress};
 use server::{NEW, OLD, Server};
 use tempfile::TempDir;
 
@@ -454,4 +457,135 @@ fn several_files_have_one_progress() {
     }
     assert_eq!(last, 8);
     assert!(options.files(&*exact(OLD), &[]).unwrap().is_empty());
+}
+
+/// All files below a folder, without the locks.
+fn everything(folder: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).unwrap().flatten() {
+        if entry.file_type().unwrap().is_dir() {
+            if entry.file_name() != ".locks" {
+                found.extend(everything(&entry.path()));
+            }
+        } else {
+            found.push(entry.file_name().into_string().unwrap());
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_download_can_be_stopped() {
+    let (server, cache) = start(FILES);
+    server.state.lock().unwrap().endless = Some("model-2.safetensors".into());
+    let is_stopped = Arc::new(AtomicBool::new(false));
+    let check = is_stopped.clone();
+    let options = options(&server, &cache).stop_when(move || check.load(Ordering::Relaxed));
+    let again = options.clone();
+    let run = std::thread::spawn(move || options.fetch(&exact(OLD)));
+    let unfinished = |name: &String| name.ends_with(".incomplete");
+    let begin = Instant::now();
+    while !everything(cache.path()).iter().any(unfinished) {
+        assert!(begin.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let begin = Instant::now();
+    is_stopped.store(true, Ordering::Relaxed);
+    assert!(matches!(run.join().unwrap(), Err(Error::Stopped)));
+    assert!(begin.elapsed() < Duration::from_secs(3));
+    assert!(matches!(again.fetch(&exact(OLD)), Err(Error::Stopped)));
+
+    // The rest is still there, and a new download continues with it.
+    is_stopped.store(false, Ordering::Relaxed);
+    server.state.lock().unwrap().endless = None;
+    server.requests();
+    again.fetch(&exact(OLD)).unwrap();
+    let first = |path: &String| path.starts_with("GET") && path.ends_with("model-1.safetensors");
+    assert!(!server.requests().iter().any(first));
+    // Now without a second try
+    again.remove(&exact(OLD), Part::All).unwrap();
+    server.state.lock().unwrap().endless = Some("model-2.safetensors".into());
+    let (begin, stop) = (Instant::now(), Duration::from_secs(2));
+    let short = again.clone().stop_when(move || begin.elapsed() > stop);
+    assert!(matches!(short.fetch(&exact(OLD)), Err(Error::Stopped)));
+    assert!(again.remove(&exact(OLD), Part::All).unwrap() > 0);
+    assert_eq!(everything(cache.path()), [""; 0]);
+}
+
+#[test]
+fn stops_while_it_waits() {
+    let (server, cache) = start(FILES);
+    server.fail(429, "retry-after: 60\r\n", 100);
+    let begin = Instant::now();
+    let options = options(&server, &cache);
+    let options = options.stop_when(move || begin.elapsed() > Duration::from_millis(500));
+    assert!(matches!(options.fetch("maker/model"), Err(Error::Stopped)));
+    assert!(begin.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn deletes_only_what_nobody_needs() {
+    let (server, cache) = start(FILES);
+    let mut files = FILES.to_vec();
+    files[5].1 = "another second";
+    server.add(NEW, &files);
+    let options = options(&server, &cache);
+    options.fetch("maker/model").unwrap();
+    let new = options.fetch(&exact(NEW)).unwrap();
+    let before = everything(cache.path());
+
+    // The old version goes, and takes only its own second file with it.
+    assert_eq!(options.remove(&exact(OLD), Part::All).unwrap(), 6);
+    assert_eq!(options.cached(&exact(OLD)).unwrap(), None);
+    assert_eq!(options.cached("maker/model").unwrap(), None);
+    assert_eq!(options.cached(&exact(NEW)).unwrap(), Some(new.clone()));
+    assert_eq!(
+        fs::read_to_string(new.join("model-1.safetensors")).unwrap(),
+        "first"
+    );
+    assert_eq!(options.remove(&exact(OLD), Part::All).unwrap(), 0);
+    assert!(everything(cache.path()).len() < before.len());
+
+    // The small files stay as long as there are weights.
+    assert_eq!(options.remove(&exact(NEW), Part::Config).unwrap(), 0);
+    assert_eq!(options.size(&exact(NEW), Part::Weights).unwrap(), 5 + 14);
+    assert_eq!(options.remove(&exact(NEW), Part::Weights).unwrap(), 5 + 14);
+    assert_eq!(options.size(&exact(NEW), Part::Weights).unwrap(), 0);
+    let offline = options.clone().offline(true);
+    assert_eq!(offline.config(&exact(NEW)).unwrap().folder, new);
+    assert!(options.remove(&exact(NEW), Part::Config).unwrap() > 0);
+    assert_eq!(everything(cache.path()), [""; 0]);
+    assert_eq!(options.remove("maker/other", Part::All).unwrap(), 0);
+}
+
+#[test]
+fn deletes_single_files() {
+    let files = [
+        ("config.json", "{}"),
+        ("a-00001-of-00002.gguf", "one"),
+        ("a-00002-of-00002.gguf", "three"),
+        ("b.gguf", "other"),
+    ];
+    let (server, cache) = start(&files);
+    let options = options(&server, &cache);
+    let (name, first) = (exact(OLD), "a-00001-of-00002.gguf");
+    options.files(&*name, &[first, "b.gguf"]).unwrap();
+    let remove = |file| options.remove(&*name, Part::Files(&[file]));
+    assert_eq!(options.size(&*name, Part::Files(&[first])).unwrap(), 8);
+    assert_eq!(remove(first).unwrap(), 8);
+    assert_eq!(options.cached_file(&name, first).unwrap(), None);
+    assert!(options.cached_file(&name, "b.gguf").unwrap().is_some());
+    assert!(matches!(remove("../b"), Err(Error::Name(_))));
+    // Another program downloads something here.
+    let folder = cache.path().join("models--maker--model/blobs");
+    let locks = cache.path().join(".locks/models--maker--model");
+    fs::write(folder.join("77.incomplete"), "part").unwrap();
+    let lock = File::create(locks.join("77.lock")).unwrap();
+    lock.lock().unwrap();
+    assert_eq!(remove("b.gguf").unwrap(), 5);
+    assert_eq!(everything(cache.path()), ["77.incomplete"]);
+    drop(lock);
+    assert_eq!(options.remove(&*name, Part::All).unwrap(), 4);
+    assert_eq!(everything(cache.path()), [""; 0]);
 }

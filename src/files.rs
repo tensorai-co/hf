@@ -72,6 +72,14 @@ fn is_inside_folder(file: &str) -> bool {
     !file.is_empty() && !file.contains(['\\', ':']) && Path::new(file).components().all(normal)
 }
 
+/// Whether a file at the top level is one of the small ones.
+pub(crate) fn is_small(file: &str) -> bool {
+    SMALL.iter().any(|pattern| match pattern.strip_prefix('*') {
+        Some(end) => file.ends_with(end),
+        None => file == *pattern,
+    })
+}
+
 /// Whether a file at the top level belongs to a tokenizer.
 pub(crate) fn is_tokenizer(file: &str) -> bool {
     matches!(file, "tekken.json" | "tokenizer.json" | "tokenizer.jsonl") || file.ends_with(".model")

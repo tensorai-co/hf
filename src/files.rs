@@ -64,6 +64,7 @@ pub(crate) const SMALL: &[&str] = &[
     "*.json",
     "*.jinja",
     "*.model",
+    "hy.tiktoken",
     "merges.txt",
     "tokenizer.jsonl",
 ];
@@ -114,7 +115,13 @@ pub(crate) fn is_small(file: &str) -> bool {
 
 /// Whether a file at the top level belongs to a tokenizer.
 pub(crate) fn is_tokenizer(file: &str) -> bool {
-    matches!(file, "tekken.json" | "tokenizer.json" | "tokenizer.jsonl") || file.ends_with(".model")
+    let names = [
+        "tekken.json",
+        "tokenizer.json",
+        "tokenizer.jsonl",
+        "hy.tiktoken",
+    ];
+    names.contains(&file) || file.ends_with(".model")
 }
 
 #[cfg(test)]

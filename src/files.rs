@@ -5,9 +5,58 @@ use std::{
 
 use serde_json::Value;
 
-pub(crate) const CONFIG: &str = "config.json";
-pub(crate) const INDEX: &str = "model.safetensors.index.json";
-pub(crate) const SINGLE: &str = "model.safetensors";
+/// What the files that every model needs are called
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Names {
+    pub config: &'static str,
+    /// The weights in one file
+    pub single: &'static str,
+    /// Says which files have the weights, if there are several
+    pub index: &'static str,
+}
+
+/// The usual ones, from Transformers
+pub(crate) const USUAL: Names = Names {
+    config: "config.json",
+    single: "model.safetensors",
+    index: "model.safetensors.index.json",
+};
+
+/// Those of Mistral. Most of their models have both, and then the usual ones count.
+const MISTRAL: Names = Names {
+    config: "params.json",
+    single: "consolidated.safetensors",
+    index: "consolidated.safetensors.index.json",
+};
+
+impl Names {
+    /// Those in a folder, or the usual ones if it has no settings.
+    pub fn of(folder: &Path) -> &'static Self {
+        let has = |names: &Self| folder.join(names.config).exists();
+        if !has(&USUAL) && has(&MISTRAL) {
+            &MISTRAL
+        } else {
+            &USUAL
+        }
+    }
+
+    /// The weight files, from the contents of the index if there is one.
+    ///
+    /// Many models have the same weights a second time under other names, so the end
+    /// of a name is not enough to choose.
+    pub fn weights(&self, index: Option<&str>) -> Option<BTreeSet<String>> {
+        let Some(index) = index else {
+            return Some([self.single.to_owned()].into());
+        };
+        let index: Value = serde_json::from_str(index).ok()?;
+        let files = index.get("weight_map")?.as_object()?.values();
+        let files = files.map(|file| file.as_str().filter(|file| is_inside(file)));
+        let files: BTreeSet<_> = files
+            .map(|file| file.map(str::to_owned))
+            .collect::<Option<_>>()?;
+        (!files.is_empty()).then_some(files)
+    }
+}
 
 /// Settings, tokenizers and chat templates. Files that can run code are left out,
 /// such as `.bin`, `.pt` and `.py`.
@@ -20,23 +69,6 @@ pub(crate) const SMALL: &[&str] = &[
 ];
 /// Everything in a folder. Models have other formats and copies there.
 pub(crate) const FOLDERS: &str = "*/*";
-
-/// The weight files, from the contents of the index if there is one.
-///
-/// Many models have the same weights a second time under other names, so the end
-/// of a name is not enough to choose.
-pub(crate) fn weights(index: Option<&str>) -> Option<BTreeSet<String>> {
-    let Some(index) = index else {
-        return Some([SINGLE.to_owned()].into());
-    };
-    let index: Value = serde_json::from_str(index).ok()?;
-    let files = index.get("weight_map")?.as_object()?.values();
-    let files = files.map(|file| file.as_str().filter(|file| is_inside(file)));
-    let files: BTreeSet<_> = files
-        .map(|file| file.map(str::to_owned))
-        .collect::<Option<_>>()?;
-    (!files.is_empty()).then_some(files)
-}
 
 /// A GGUF file with all of its parts, which are named such as `a-00001-of-00003.gguf`.
 /// `None` if it is another kind of file.
@@ -111,7 +143,11 @@ mod tests {
 
     #[test]
     fn reads_the_index() {
-        let names = |index: &str| weights(Some(index)).map(|names| names.into_iter().collect());
+        let names = |index: &str| {
+            USUAL
+                .weights(Some(index))
+                .map(|names| names.into_iter().collect())
+        };
         let index = |files: &[&str]| {
             let map: serde_json::Map<_, _> = (0..)
                 .map(|i| format!("w{i}"))
@@ -143,6 +179,9 @@ mod tests {
             let found: Option<Vec<_>> = names(text);
             assert_eq!(found, None, "{text}");
         }
-        assert_eq!(weights(None).unwrap(), [SINGLE.to_owned()].into());
+        assert_eq!(
+            USUAL.weights(None).unwrap(),
+            [USUAL.single.to_owned()].into()
+        );
     }
 }

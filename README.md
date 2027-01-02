@@ -93,6 +93,9 @@ cannot be reached, it uses the copy in the cache.
 - The weights: `model.safetensors`, or all files that `model.safetensors.index.json`
   names
 
+Some models have only Mistral's own names for these files: `params.json`, and
+`consolidated.safetensors` or its index. They are used if there is no `config.json`.
+
 - A GGUF file, if you name one with `file`
 
 Formats that can run code when they are opened, such as `.bin`, `.pt` and `.py`, are

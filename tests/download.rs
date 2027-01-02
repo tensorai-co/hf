@@ -272,6 +272,31 @@ fn a_single_file_needs_no_index() {
 }
 
 #[test]
+fn mistral_has_other_names() {
+    let index = r#"{"weight_map": {"a": "consolidated-1.safetensors"}}"#;
+    let files = [
+        ("params.json", "{}"),
+        ("consolidated.safetensors.index.json", index),
+        ("consolidated-1.safetensors", "a"),
+    ];
+    let (server, cache) = start(&files);
+    let folder = options(&server, &cache).fetch("maker/model").unwrap();
+    assert_eq!(listing(&folder).len(), 3);
+
+    // Most of their models have both, and then only the usual ones are needed.
+    let files = [
+        ("config.json", "{}"),
+        ("params.json", "{}"),
+        ("model.safetensors", "all"),
+        ("consolidated.safetensors", "all"),
+    ];
+    let (server, cache) = start(&files);
+    let folder = options(&server, &cache).fetch("maker/model").unwrap();
+    let wanted = ["config.json", "model.safetensors", "params.json"];
+    assert_eq!(listing(&folder), wanted.map(String::from).into());
+}
+
+#[test]
 fn a_tokenizer_can_have_one_line_for_each_token() {
     let files = [
         ("config.json", "{}"),
@@ -485,8 +510,13 @@ fn a_download_can_be_stopped() {
     let again = options.clone();
     let run = std::thread::spawn(move || options.fetch(&exact(OLD)));
     let unfinished = |name: &String| name.ends_with(".incomplete");
+    // Until the first file is complete and another one is not
+    let is_between = || {
+        let found = everything(cache.path());
+        found.iter().any(unfinished) && found.iter().any(|name| name == "model-1.safetensors")
+    };
     let begin = Instant::now();
-    while !everything(cache.path()).iter().any(unfinished) {
+    while !is_between() {
         assert!(begin.elapsed() < Duration::from_secs(20));
         std::thread::sleep(Duration::from_millis(10));
     }

@@ -3,7 +3,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{Error, Name, Result, files};
+use crate::{
+    Error, Name, Result,
+    files::{self, Names},
+};
 
 /// A version of a model in the cache, which may be incomplete.
 pub(crate) struct Found {
@@ -22,7 +25,7 @@ impl Found {
     }
 
     pub fn has_config(&self) -> bool {
-        self.folder.join(files::CONFIG).exists()
+        self.folder.join(Names::of(&self.folder).config).exists()
     }
 }
 
@@ -36,16 +39,17 @@ pub(crate) fn find(cache: &Path, name: &Name) -> Result<Option<Found>> {
         return Ok(None);
     };
 
+    let names = Names::of(&folder);
     // A single file comes first, as in Transformers.
-    let index = if folder.join(files::SINGLE).exists() {
+    let index = if folder.join(names.single).exists() {
         None
     } else {
-        read(&folder.join(files::INDEX))?
+        read(&folder.join(names.index))?
     };
-    let mut wanted = vec![files::CONFIG.to_owned()];
-    match files::weights(index.as_deref()) {
+    let mut wanted = vec![names.config.to_owned()];
+    match names.weights(index.as_deref()) {
         Some(weights) => wanted.extend(weights),
-        None => wanted.push(format!("a valid {}", files::INDEX)),
+        None => wanted.push(format!("a valid {}", names.index)),
     }
     wanted.retain(|file| !folder.join(file).exists());
 

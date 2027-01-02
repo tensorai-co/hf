@@ -8,7 +8,7 @@ use crate::{
     Error, Name, Progress, Result,
     cache::{self, Found},
     client::{Client, Report},
-    files,
+    files::{self, Names},
     remove::{self, Part},
     runner::Check,
     settings::Settings,
@@ -288,12 +288,16 @@ impl Options {
             name: name.at(version.unwrap_or_default())?,
             folder,
         };
-        if config.folder.join(files::CONFIG).exists() {
+        if config
+            .folder
+            .join(Names::of(&config.folder).config)
+            .exists()
+        {
             return Ok(config);
         }
         Err(Error::Files {
             name: config.name,
-            missing: vec![files::CONFIG.into()],
+            missing: vec![files::USUAL.config.into()],
         })
     }
 
@@ -302,7 +306,7 @@ impl Options {
         let config = self.small(&client, name)?;
         let missing = || match cache::find(cache, &config.name)? {
             Some(found) => Ok::<_, Error>(found.missing),
-            None => Ok(vec![files::CONFIG.into()]),
+            None => Ok(vec![files::USUAL.config.into()]),
         };
         let wanted = missing()?;
         if wanted.is_empty() {
@@ -326,7 +330,7 @@ pub(crate) fn gguf(file: &str) -> Result<Vec<String>> {
 fn offline(name: Name, found: Option<Found>) -> Error {
     let missing = match found {
         Some(found) => found.missing,
-        None => vec![files::CONFIG.into()],
+        None => vec![files::USUAL.config.into()],
     };
     Error::Offline { name, missing }
 }
